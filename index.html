@@ -178,6 +178,11 @@ h1,h2,h3{font-family:var(--f-display);font-weight:800;line-height:1.1;margin:0;t
 .mlist li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line)}
 .mlist b{white-space:nowrap}
 .money .linkbtn{align-self:flex-start}
+.fund{background:var(--surface);border-radius:var(--r);box-shadow:var(--shadow);padding:14px;display:flex;flex-direction:column;gap:8px}
+.panel .fund{box-shadow:none;padding:0}
+.fstats{display:flex;gap:16px;flex-wrap:wrap;font-weight:700;font-size:15px;color:var(--ink-soft)}.fstats b{color:var(--ink)}.fstats b.ok{color:var(--good)}
+.fund .mlist li{align-items:center}
+.ktbtns{display:flex;flex-direction:column;gap:6px;flex:none}.ktbtns .small-btn{min-height:42px}
 .dreams{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .dream{overflow:hidden;display:flex;flex-direction:column;gap:6px;text-align:left;border:0;background:var(--surface);color:inherit;border-radius:var(--r);box-shadow:var(--shadow);padding:12px;min-height:128px;min-width:0;font:inherit}
 .panel .dream{background:var(--surface-2);box-shadow:none;min-height:0}
@@ -579,7 +584,7 @@ async function flush(){
       for(const id of Object.keys(pendI)){
         const v=pendI[id];
         try{await rpc('tl_save_item',{p_key:KEY,p_id:id,p_kind:v.kind,p_data:v.data,p_event:v.msg||null})}
-        catch(e){if(e.message!=='bad_item'&&e.message!=='too_many')throw e;if(v.data)delete I[id];toast('Nepavyko įrašyti')}
+        catch(e){if(!['bad_item','too_many','bad_key'].includes(e.message))throw e;if(v.data)delete I[id];toast('Nepavyko įrašyti')}
         itemVer++;if(pendI[id]===v)delete pendI[id];
       }
       // basketball taps, in order; a tap waits until its game itself is on the server
@@ -587,7 +592,7 @@ async function flush(){
         const o=pendG[0];if(pendI[o.g])break;
         gInFlight=o;
         try{await rpc('tl_game_ev',{p_key:KEY,p_game:o.g,p_op:o.op,p_ev:o.i,p_t:o.t||null})}
-        catch(e){gInFlight=null;if(!['no_game','bad_item','too_many'].includes(e.message))throw e}
+        catch(e){gInFlight=null;if(!['no_game','bad_item','too_many','bad_key'].includes(e.message))throw e}
         gInFlight=null;itemVer++;const j=pendG.indexOf(o);if(j>=0)pendG.splice(j,1);
       }
       if(!Object.keys(pending).length&&!Object.keys(pendI).length&&!pendG.length)break;
@@ -757,7 +762,26 @@ const eur=c=>(c<0?'−':'')+(Math.abs(c)/100).toLocaleString('lt-LT',{minimumFra
 function parseMoney(t){t=String(t||'').replace(/[\s€]/g,'').replace(',','.');if(!/^\d{1,6}(\.\d{1,2})?$/.test(t))return null;return Math.round(parseFloat(t)*100)}
 const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6).replace(/[^a-z0-9]/g,'');
 const itemsOf=kind=>Object.keys(I).filter(id=>I[id].kind===kind).map(id=>Object.assign({id},I[id].data)).sort((a,b)=>a.at-b.at);
-const moneyItems=()=>itemsOf('money').concat(itemsOf('bbx').filter(x=>x.status==='ok').map(x=>({id:x.id,amt:x.cents,note:'🏀 Krepšinio premija ('+x.kt+' KT)',at:x.at}))).sort((a,b)=>a.at-b.at);
+const moneyItems=()=>itemsOf('money').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest!=='fund').map(x=>({id:x.id,amt:x.cents,note:'🏀 Krepšinio premija ('+x.kt+' KT)',at:x.at}))).concat(itemsOf('inv').map(x=>({id:x.id,amt:-x.amt,note:'📈 Į Tėčio fondą',at:x.at}))).sort((a,b)=>a.at-b.at);
+/* Tėčio fondas: money grows by the yearly rate, worked out for each whole day since the deposit */
+const fundRate=()=>C.fundRate==null?20:Math.max(0,+C.fundRate||0);
+const eur2=c=>(c<0?'−':'')+(Math.abs(c)/100).toLocaleString('lt-LT',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
+function depValue(x,k){const days=Math.max(0,daysBetween(keyOf(new Date(x.at)),k||keyOf(today())));return x.amt*Math.pow(1+fundRate()/100,days/365)}
+function fundState(){
+  const deps=itemsOf('inv').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest==='fund').map(x=>({id:x.id,amt:x.cents,at:x.at,kt:x.kt}))).sort((a,b)=>a.at-b.at),inv=deps.reduce((a,x)=>a+x.amt,0),val=deps.reduce((a,x)=>a+depValue(x),0);
+  const g=Math.pow(1+fundRate()/100,1/365)-1;
+  return{deps,inv,val:Math.floor(val),gain:Math.floor(val)-inv,day:val*g,year:Math.floor(val*(1+fundRate()/100))};
+}
+function fundHTML(child){
+  const f=fundState();
+  let h='<div class="fund"><span class="ml">Fonde dabar</span><span class="mv">'+eur2(f.val)+'</span>'+
+    '<div class="fstats"><span>Įdėta <b>'+eur2(f.inv)+'</b></span><span>Užaugo <b class="ok">+'+eur2(f.gain)+'</b></span></div>'+
+    (f.inv?'<p class="note">Kasdien prisideda '+(f.day>=1?'apie '+eur2(Math.round(f.day)):'mažiau nei 1 ct')+'. Po metų būtų apie '+eur2(f.year)+'.</p>':'<p class="note">Pinigai fonde auga '+fundRate()+' % per metus, kasdien po truputį. Įdėk dalį santaupų ir žiūrėk, kaip jos didėja.</p>');
+  if(child)h+='<div class="add"><input type="text" inputmode="decimal" id="inv-amt" placeholder="Kiek investuoti, €" maxlength="10" autocomplete="off"><button class="small-btn" data-act="inv-go">Investuoti</button></div><p class="no" id="inv-err" role="alert" hidden></p>';
+  if(f.deps.length)h+='<ul class="mlist">'+f.deps.slice().reverse().slice(0,child?5:10).map(x=>'<li><span>'+(new Date(x.at).getFullYear()===new Date().getFullYear()?fmtShort(new Date(x.at)):keyOf(new Date(x.at)))+' · '+(x.kt?'🏀 iš '+x.kt+' KT ':'įdėta ')+eur2(x.amt)+'</span><b class="ok">'+eur2(Math.floor(depValue(x)))+'</b>'+
+    (child||x.kt?'':'<button class="del" data-act="inv-del" data-id="'+x.id+'" aria-label="Ištrinti įnašą" style="border:0;background:transparent;color:var(--ink-soft);font-size:18px;min-width:32px">×</button>')+'</li>').join('')+'</ul>';
+  return h+'</div>';
+}
 const balance=()=>moneyItems().reduce((s,x)=>s+(+x.amt||0),0);
 const journalOf=r=>[0,1,2].map(i=>String((r.journal||[])[i]||''));
 // counts different entries of at least 3 letters; each one is worth 1 point
@@ -786,6 +810,7 @@ function mySectionsHTML(r){
     (ms.length?'<div class="mbtns"><button class="mb plus" data-act="my" data-s="@money:plus" aria-label="Gavau pinigų">+<small>Gavau</small></button><button class="mb minus" data-act="my" data-s="@money:minus" aria-label="Išleidau pinigų">−<small>Išleidau</small></button></div>'
       :'<button class="big" data-act="my" data-s="@money:set">Įrašyti, kiek turiu</button>')+
     (ms.length?'<ul class="mlist">'+ms.slice(-4).reverse().map(x=>'<li><span>'+esc(x.note||(x.amt>0?'Gavau':'Išleidau'))+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'')+eur(x.amt)+'</b></li>').join('')+'</ul><button class="linkbtn" data-act="my" data-s="@money:set">Pataisyti sumą</button>':'')+'</div></section>';
+  h+='<section class="part" id="fondas"><h2>📈 Tėčio fondas <span>'+fundRate()+' % per metus</span></h2>'+fundHTML(true)+'</section>';
   h+='<section class="part" id="svajones"><h2>🌟 Mano svajonės <span>'+ds.length+'/'+MAX_DREAMS+'</span></h2><div class="dreams">'+ds.map(x=>dreamCardHTML(x,bal,true)).join('')+
     (ds.length<MAX_DREAMS?'<button class="dream add" data-act="my" data-s="@dream:new" aria-label="Pridėti svajonę"><span class="plus">+</span><span class="dl">Pridėti svajonę</span></button>':'')+'</div>'+
     (ds.length>1?'<p class="note">Juosta rodo, kiek tavo pinigų užtektų kiekvienai svajonei atskirai.</p>':'')+'</section>';
@@ -811,6 +836,7 @@ function renderMySheet(el){
           (ph?'<button class="ghost" data-act="ph-del" data-id="'+ph+'" style="min-height:48px">Ištrinti nuotrauką</button>':'')+'</div></div>'})()+err+
       '<button class="big" data-act="d-save">Išsaugoti</button>'+(x?'<button class="ghost" data-act="d-del">Ištrinti svajonę</button>':'');
   }else if(kind==='game'){
+    if(bbRO()){closeSheet();return}
     const p=sheetFor.slice(1).split(':'),mode=p[1],gid=p[2],x=gid&&I[gid]?I[gid].data:null;
     if(mode!=='new'&&!x){closeSheet();return}
     const fin=mode==='fin',res=x&&x.res||'';
@@ -828,9 +854,9 @@ function renderMySheet(el){
     const owner=I[m.o]&&I[m.o].data,cap=m.k==='game'?(owner?gameName(owner)+' · '+fmtShort(fromKey(owner.date)):'Varžybos'):(owner?owner.title:'Svajonė');
     b=head('📷',cap)+phImg(arg,'phbig')+(canEditPhoto(arg)?'<button class="ghost" data-act="ph-del" data-id="'+arg+'">Ištrinti nuotrauką</button>':'');
   }else if(kind==='bbx'){
-    const kt=ktState(),cfg=bbCfg(),euros=Math.floor(kt.bal/(cfg.rate||10));
-    b=head('💶','Keisti į pinigus')+'<p>Turi <b>'+kt.bal+' KT</b>. '+cfg.rate+' KT = 1 €.</p>'+
-      (euros>0&&kt.bal>=cfg.min?'<button class="big" data-act="bbx-req">Prašyti '+eur(euros*100)+' už '+euros*cfg.rate+' KT</button><p class="note">Tėvai gaus žinutę. Patvirtinus pinigai atsiras skiltyje „Mano pinigai“.</p>':'<p class="note">Keisti galima nuo '+cfg.min+' KT.</p>');
+    const kt=ktState(),cfg=bbCfg(),euros=Math.floor(kt.bal/(cfg.rate||10)),fund=arg==='fund';
+    b=head(fund?'📈':'💶',fund?'Pervesti į Tėčio fondą':'Keisti į pinigus')+'<p>Turi <b>'+kt.bal+' KT</b>. '+cfg.rate+' KT = 1 €.</p>'+
+      (euros>0&&kt.bal>=cfg.min?'<button class="big" data-act="bbx-req" data-dest="'+(fund?'fund':'cash')+'">'+(fund?'Pervesti ':'Prašyti ')+eur(euros*100)+' už '+euros*cfg.rate+' KT</button><p class="note">Tėvai gaus žinutę. Patvirtinus '+(fund?'suma atsiras Tėčio fonde ir pradės augti '+fundRate()+' % per metus.':'pinigai atsiras skiltyje „Mano pinigai“.')+'</p>':'<p class="note">Keisti galima nuo '+cfg.min+' KT.</p>');
   }else if(kind==='cele'){
     const kt=celeList.reduce((a,x)=>a+x.kt,0);
     b=head('🎉','Sveikiname!')+'<div class="cele"><div class="big-i">'+(celeList[0]?celeList[0].icon:'🏅')+'</div><ul class="alist">'+celeList.map(x=>'<li><span>'+x.icon+' '+esc(x.title)+'</span><b>+'+x.kt+' KT</b></li>').join('')+'</ul>'+
@@ -917,7 +943,8 @@ async function delPhoto(id){
   try{if(!DEMO)await rpc('tl_photo_del',{p_key:KEY,p_id:id});toast('Nuotrauka ištrinta')}catch(e){PM[id]=m;toast('Nepavyko ištrinti')}
   phDel.delete(id);itemVer++;cacheSave();rerender();
 }
-const canEditPhoto=id=>PM[id]&&(PM[id].k==='game'||ROLE==='child');
+const bbRO=()=>ROLE!=='parent'; // the child only looks at games (and may add photos)
+const canEditPhoto=id=>PM[id]&&(PM[id].k==='game'?!bbRO():ROLE==='child');
 function photoGridHTML(owner,kind,max){
   const ph=photosOf(owner);
   return '<div class="phgrid">'+ph.map(id=>'<button class="phbtn" data-act="my" data-s="@photo:'+id+'" aria-label="Atidaryti nuotrauką">'+phImg(id,'phi')+'</button>').join('')+
@@ -995,7 +1022,7 @@ function undoEv(gid){
   cacheSave();flush();return last;
 }
 async function syncWake(){
-  const want=!!(view&&view.startsWith('live:'))&&document.visibilityState==='visible';
+  const want=!bbRO()&&!!(view&&view.startsWith('live:'))&&document.visibilityState==='visible';
   try{if(want&&!wakeLock&&navigator.wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}
       else if(!want&&wakeLock){const w=wakeLock;wakeLock=null;await w.release()}}catch(e){wakeLock=null}
 }
@@ -1008,11 +1035,20 @@ function resultHTML(g){
 function liveHTML(gid){
   const g=Object.assign({id:gid},I[gid].data),s=gStats(g),ev=g.ev||[],last=ev[ev.length-1];
   const btn=(t,cls,lbl,sm)=>'<button class="bb '+cls+'" data-act="bb-ev" data-t="'+t+'" aria-label="'+BBL[t]+'">'+lbl+(sm?'<small>'+sm+'</small>':'')+'</button>';
-  let h='<header class="gtop"><button class="back" data-act="bb-back" aria-label="Atgal">‹</button><h1>'+esc(gameName(g))+'</h1><button class="x2" data-act="my" data-s="@game:edit:'+gid+'">Keisti</button></header>';
+  const ro=bbRO();
+  let h='<header class="gtop"><button class="back" data-act="bb-back" aria-label="Atgal">‹</button><h1>'+esc(gameName(g))+'</h1>'+(ro?'':'<button class="x2" data-act="my" data-s="@game:edit:'+gid+'">Keisti</button>')+'</header>';
   h+='<div class="note" style="margin-top:-6px">'+fmtShort(fromKey(g.date))+(g.title&&g.opp?' · '+esc(g.title):'')+' · <span class="sync" id="sync" style="display:inline-flex"><i></i> </span></div>';
   h+='<section class="board"><div class="lscore"><div><div class="lbl">'+esc(name())+' taškai</div><span class="led" id="score">'+s.pts+'</span></div><div class="chips">'+
     '<span class="chip">1 tšk. '+s.p1+'/'+s.a1+'</span><span class="chip">2 tšk. '+s.p2+'/'+s.a2+'</span><span class="chip">3 tšk. '+s.p3+'/'+s.a3+'</span>'+
     '<span class="chip">Atk. '+s.reb+'</span><span class="chip">Perd. '+s.ast+'</span><span class="chip">Perim. '+s.stl+'</span></div></div></section>';
+  if(ro){
+    h+='<div class="panel"><p>'+resultHTML(g)+(g.title&&g.opp?' · '+esc(g.title):'')+'</p><div class="tiles">'+
+      [['Baudos (1)',s.p1+'/'+s.a1,s.ft],['Dvitaškiai',s.p2+'/'+s.a2,s.a2?s.p2/s.a2:null],['Tritaškiai',s.p3+'/'+s.a3,s.a3?s.p3/s.a3:null]].map(([l,v,x])=>'<div class="tile"><b>'+v+'</b><span>'+l+' · '+pct(x)+'</span></div>').join('')+
+      [['Atkovoti',s.reb],['Perdavimai',s.ast],['Perimti',s.stl]].map(([l,v])=>'<div class="tile"><b>'+v+'</b><span>'+l+'</span></div>').join('')+
+      '</div><p class="note">Pataikymas iš žaidimo (2+3): '+pct(s.fg)+'.'+(g.fin?'':' Varžybos dar vyksta – tėvai žymi.')+'</p></div>';
+    h+='<section class="part"><h2>📷 Nuotraukos <span>'+photosOf(gid).length+'/12</span></h2>'+photoGridHTML(gid,'game',12)+'</section>';
+    return h;
+  }
   h+='<div class="bbg">'+btn('p1','make','+1','Baudos')+btn('p2','make','+2','Pataikė')+btn('p3','make','+3','Pataikė')+
     btn('m1','miss','✗ 1','Nepataikė')+btn('m2','miss','✗ 2','Nepataikė')+btn('m3','miss','✗ 3','Nepataikė')+
     btn('reb','oth','Atkovotas','kamuolys')+btn('ast','oth','Perdavimas','rezultatyvus')+btn('stl','oth','Perimtas','kamuolys')+'</div>';
@@ -1030,9 +1066,9 @@ function renderLive(){
 function ktCardHTML(kt){
   const cfg=bbCfg(),child=ROLE==='child'||DEMO==='child';
   let h='<div class="ktcard"><div><div class="lbl">Krepšinio taškai</div><div class="ktv">'+kt.bal+' KT</div><small>'+cfg.rate+' KT = 1 € · tai '+eur(Math.floor(kt.bal/(cfg.rate||10))*100)+'</small></div>'+
-    (child?(kt.bal>=cfg.min&&kt.bal>=cfg.rate?'<button class="small-btn" data-act="my" data-s="@bbx">Keisti į €</button>':'<small style="text-align:right;max-width:120px">Keisti galima nuo '+cfg.min+' KT</small>'):'')+'</div>';
+    (child?(kt.bal>=cfg.min&&kt.bal>=cfg.rate?'<div class="ktbtns"><button class="small-btn" data-act="my" data-s="@bbx:cash">Keisti į €</button><button class="small-btn" data-act="my" data-s="@bbx:fund">📈 Į Tėčio fondą</button></div>':'<small style="text-align:right;max-width:120px">Keisti galima nuo '+cfg.min+' KT</small>'):'')+'</div>';
   kt.xs.filter(x=>x.status==='req').forEach(x=>{
-    h+='<div class="req"><span>💶 Prašymas: '+x.kt+' KT → '+eur(x.cents)+'</span>'+(child?'<small>Laukia tėvų patvirtinimo</small>':
+    h+='<div class="req"><span>'+(x.dest==='fund'?'📈 Į Tėčio fondą':'💶 Į pinigus')+': '+x.kt+' KT → '+eur(x.cents)+'</span>'+(child?'<small>Laukia tėvų patvirtinimo</small>':
       '<button class="small-btn" data-act="bbx-set" data-id="'+x.id+'" data-st="ok">Patvirtinti</button><button class="ghost" style="min-height:44px" data-act="bbx-set" data-id="'+x.id+'" data-st="no">Atmesti</button>')+'</div>';
   });
   return h;
@@ -1042,8 +1078,8 @@ function bbPageHTML(){
   let h='<nav class="tabs subtabs" role="tablist">'+[['games','Varžybos'],['stats','Pasiekimai']].map(([id,l])=>'<button role="tab" aria-selected="'+(bbSub===id)+'" data-act="bb-sub" data-s="'+id+'">'+l+'</button>').join('')+'</nav>';
   h+=ktCardHTML(kt);
   if(bbSub==='stats')return h+bbStatsHTML(kt);
-  h+='<button class="big" data-act="my" data-s="@game:new">+ Naujos varžybos</button>';
-  if(!gs.length)h+='<p class="note">Varžybų dar nėra. Spauskite „Naujos varžybos“ prieš pat žaidimą, tada žymėkite kiekvieną metimą.</p>';
+  if(!bbRO())h+='<button class="big" data-act="my" data-s="@game:new">+ Naujos varžybos</button>';
+  if(!gs.length)h+='<p class="note">'+(bbRO()?'Varžybas suveda tėvai. Kai jos atsiras, čia matysi savo taškus ir galėsi pridėti nuotraukų.':'Varžybų dar nėra. Spauskite „Naujos varžybos“ prieš pat žaidimą, tada žymėkite kiekvieną metimą.')+'</p>';
   h+=gs.map(g=>{const s=gStats(g),d=fromKey(g.date);
     return '<button class="gcard" data-act="bb-open" data-id="'+g.id+'"><span class="gdate">'+DAY_SHORT[d.getDay()]+'<br>'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'</span><span class="gmid"><b>'+esc(gameName(g))+(g.test?' (bandomosios)':'')+'</b><small>'+(g.title&&g.opp?esc(g.title)+' · ':'')+resultHTML(g)+'</small></span>'+(photosOf(g.id).length?'<span class="gth">'+phImg(photosOf(g.id)[0],'')+'</span>':'')+'<span class="gpts">'+s.pts+'<small>tšk.</small></span></button>'}).join('');
   return h;
@@ -1286,6 +1322,7 @@ function parentToday(d,k){
     (ds.length?'<div class="dreams">'+ds.map(x=>dreamCardHTML(x,bal,false)).join('')+'</div>':'<p class="note">Svajonių dar neįrašyta.</p>')+
     (ms.length?'<ul class="mlist">'+ms.slice(-8).reverse().map(x=>'<li><span>'+fmtShort(new Date(x.at))+' · '+esc(x.note||(x.amt>0?'Gavo':'Išleido'))+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'')+eur(x.amt)+'</b></li>').join('')+'</ul>':'')+
     '<p class="note">Svajones ir pinigus pildo vaikas savo programėlėje.</p></div>';
+  h+='<div class="panel"><h3>📈 Tėčio fondas · '+fundRate()+' % per metus</h3>'+fundHTML(false)+'<p class="note">Įnašus daro vaikas. Klaidingą įnašą galite ištrinti (×) – suma grįš į jo santaupas. Palūkanas keisite skiltyje „Nustatymai“.</p></div>';
   return h;
 }
 function parentHist(d){
@@ -1311,6 +1348,7 @@ function parentSettings(){
     fld('Šeštadienio premija už 🥇 dieną, min','satBonusPerDay',q.satBonusPerDay,'number')+
     fld('Šeštadienio premija už 🥈 dieną, min','satBonusSilver',q.satBonusSilver==null?3:q.satBonusSilver,'number')+
     fld('Sekmadienį už kiekvieną ND, min','sunHwBonus',q.sunHwBonus,'number')+
+    fld('Tėčio fondo palūkanos per metus, %','fundRate',q.fundRate==null?20:q.fundRate,'number')+
     fld('Taisyklės galioja nuo','startDate',q.startDate,'date')+
   '</div><p class="note">Baudų nėra. Dienos lygis priklauso nuo svarbiausių užduočių: 🥉 nuo 40 %, 🥈 nuo 70 %, 🥇 visos. Iš penkių tai 2, 4 ir 5. Diena, kai nieko nepažymėta, neskaičiuojama.</p></div>';
   {const b=Object.assign({},BB_DEF,q.bb||{});
@@ -1382,7 +1420,8 @@ async function saveConfig(){
   const q=draft;
   if(q.satBonusSilver==null)q.satBonusSilver=3;
   if(q.bb){Object.keys(q.bb).forEach(k=>q.bb[k]=Math.max(0,parseInt(q.bb[k],10)||0));if(!q.bb.rate)q.bb.rate=10}
-  ['dailyMax','satBonusPerDay','satBonusSilver','sunHwBonus'].forEach(f=>q[f]=Math.max(0,parseInt(q[f],10)||0));
+  if(q.fundRate==null)q.fundRate=20;
+  ['dailyMax','satBonusPerDay','satBonusSilver','sunHwBonus','fundRate'].forEach(f=>q[f]=Math.max(0,parseInt(q[f],10)||0));
   q.tasks.forEach(t=>{t.pts=Math.max(0,parseInt(t.pts,10)||0);t.timer=Math.max(0,parseInt(t.timer,10)||0)});
   try{await rpc('tl_save_config',{p_key:KEY,p_config:q});C=JSON.parse(JSON.stringify(q));dirty=false;draft=null;cacheSave();toast('Nustatymai išsaugoti');renderParent()}
   catch(e){toast('Nepavyko išsaugoti: '+e.message)}
@@ -1411,16 +1450,29 @@ document.addEventListener('click',e=>{
   if(a==='bb-back'){view=view&&view.startsWith('live:')&&ROLE!=='parent'?'bb':null;render();scrollTo(0,0);return}
   if(a==='bb-sub'){bbSub=el.dataset.s;render();return}
   if(a==='bb-open'){view='live:'+el.dataset.id;render();scrollTo(0,0);return}
+  if(a==='bb-ev'&&bbRO())return;
   if(a==='bb-ev'){const gid=view&&view.startsWith('live:')?view.slice(5):null,t=el.dataset.t;if(!gid||!I[gid])return;addEv(gid,t);renderLive();
     const b=document.querySelector('.bb[data-t="'+t+'"]');if(b){b.classList.add('hit');setTimeout(()=>b.classList.remove('hit'),220)}
     fly(t[0]==='p'?'+'+t[1]:t[0]==='m'?'✗':'✓');try{navigator.vibrate&&navigator.vibrate(t[0]==='m'?[15,40,15]:25)}catch(e){}return}
+  if(a==='bb-undo'&&bbRO())return;
   if(a==='bb-undo'){const gid=view&&view.slice(5),last=gid&&undoEv(gid);renderLive();if(last)toast('Atšaukta: '+BBL[last.t]);return}
   if(a==='bb-res'){const h=document.getElementById('gm-res'),on=h.value===el.dataset.r;h.value=on?'':el.dataset.r;el.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',!on&&x===el));return}
-  if(a==='g-save'||a==='g-del'){bbSave(a,el);return}
+  if(a==='g-save'||a==='g-del'){if(!bbRO())bbSave(a,el);return}
+  if(a==='inv-go'){
+    const inp=document.getElementById('inv-amt'),er=document.getElementById('inv-err'),amt=parseMoney(inp.value),bal=balance();
+    const fail=t=>{er.textContent=t;er.hidden=false;delete el.dataset.armed;el.textContent='Investuoti'};
+    if(!amt)return fail('Įrašyk sumą skaičiais, pvz. 5 arba 2,50.');
+    if(amt>bal)return fail('Tiek santaupų neturi. Dabar turi '+eur(bal)+'.');
+    if(!el.dataset.armed){el.dataset.armed='1';el.textContent='Tikrai '+eur(amt)+'?';er.hidden=true;return}
+    const f=fundState();
+    saveItem(newId('i'),'inv',{amt,at:Date.now()},'📈 '+name()+' investavo '+eur(amt)+' į Tėčio fondą. Fonde dabar: '+eur2(f.val+amt)+', santaupose liko '+eur(bal-amt)+'.');
+    inp.value='';render();ding(true);toast('Investuota '+eur(amt)+' 📈');return}
+  if(a==='inv-del'){if(!el.dataset.armed){el.dataset.armed='1';el.textContent='Trinti?';el.style.color='var(--bad)';el.style.fontSize='13px';return}saveItem(el.dataset.id,'inv',null);render();toast('Įnašas ištrintas, suma grįžo į santaupas');return}
   if(a==='bbx-req'){const kt=ktState(),cfg=bbCfg(),e=Math.floor(kt.bal/(cfg.rate||10));if(e<1||kt.bal<cfg.min)return;
-    saveItem(newId('x'),'bbx',{kt:e*cfg.rate,cents:e*100,status:'req',at:Date.now()},'💶 '+name()+' nori iškeisti '+e*cfg.rate+' krepšinio taškų į '+eur(e*100)+'. Patvirtinkite tėvų skydelyje (skirtukas 🏀).');
+    const dest=el.dataset.dest==='fund'?'fund':'cash';
+    saveItem(newId('x'),'bbx',{kt:e*cfg.rate,cents:e*100,status:'req',dest,at:Date.now()},(dest==='fund'?'📈 ':'💶 ')+name()+' nori pervesti '+e*cfg.rate+' krepšinio taškų ('+eur(e*100)+') '+(dest==='fund'?'į Tėčio fondą':'į pinigus')+'. Patvirtinkite tėvų skydelyje (skirtukas 🏀).');
     closeSheet();render();toast('Prašymas išsiųstas tėvams');return}
-  if(a==='bbx-set'){const id=el.dataset.id,x=I[id]&&I[id].data;if(!x)return;saveItem(id,'bbx',Object.assign({},x,{status:el.dataset.st}));render();toast(el.dataset.st==='ok'?'Patvirtinta: '+eur(x.cents)+' pridėta prie vaiko pinigų':'Prašymas atmestas');return}
+  if(a==='bbx-set'){const id=el.dataset.id,x=I[id]&&I[id].data;if(!x)return;saveItem(id,'bbx',Object.assign({},x,{status:el.dataset.st}));render();toast(el.dataset.st==='ok'?'Patvirtinta: '+eur(x.cents)+(x.dest==='fund'?' įdėta į Tėčio fondą':' pridėta prie vaiko pinigų'):'Prašymas atmestas');return}
   if(a==='go'){const t=document.getElementById(el.dataset.to);if(t)t.scrollIntoView({block:'start'});return}
   if(['j-save','d-save','d-del','m-save'].includes(a)){mySave(a,el);return}
   if(a==='tt-scroll'){const t=document.getElementById('tvarkarastis');if(t)t.scrollIntoView({block:'start'});return}
@@ -1522,7 +1574,7 @@ function formBusy(){
   const a=document.activeElement;
   if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&a.closest('#app'))return true;
   const fv=document.getElementById('x-forever');if(fv&&fv.checked)return true;
-  return ['x-title','tg-token'].some(id=>{const el=document.getElementById(id);return el&&el.value.trim()});
+  return ['x-title','tg-token','inv-amt'].some(id=>{const el=document.getElementById(id);return el&&el.value.trim()});
 }
 async function refresh(){
   const ok=await loadServer();if(!ok)return;
