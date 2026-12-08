@@ -488,8 +488,18 @@ function tasksFor(d){
 }
 /* Day levels: 1 bronze (40 % of key tasks), 2 silver (70 %), 3 gold (all). No penalties. */
 const MED=['','🥉','🥈','🥇'],LVL=['','Bronzinė diena','Sidabrinė diena','Auksinė diena'];
-const isCore=(t,d)=>Array.isArray(t.core)&&t.core.includes(d.getDay());
-function coreTasks(d){const ts=tasksFor(d),c=ts.filter(t=>isCore(t,d));return c.length?c:ts}
+// Homework (check + do) is the most important; everything else is optional
+const isCore=t=>t.type==='check'||t.type==='hw';
+function coreTasks(d){return tasksFor(d).filter(isCore)}
+// Days with homework: 🥉 homework done, 🥈 + 70 % of the other tasks, 🥇 + all of them.
+// Days without homework (Fri, Sat): 🥉 50 % of the tasks, 🥈 70 %, 🥇 all.
+function dayLevelCalc(base,r){
+  const dn=t=>!!r.done[t.id],hw=base.filter(isCore),oth=base.filter(t=>!isCore(t)),hwLeft=hw.filter(t=>!dn(t)).length;
+  if(hw.length){const od=oth.filter(dn).length,on=oth.length;return{hw,hwLeft,od,on,level:hwLeft?0:od>=on?3:od>=Math.ceil(.7*on)?2:1}}
+  const n=base.length,d=base.filter(dn).length;
+  return{hw,hwLeft:0,od:d,on:n,level:!n||!d?0:d>=n?3:d>=Math.ceil(.7*n)?2:d>=Math.ceil(.5*n)?1:0};
+}
+const fundMedalCt=l=>l===3?(C.fundGold==null?100:+C.fundGold||0):l===2?(C.fundSilver==null?15:+C.fundSilver||0):l===1?(C.fundBronze==null?3:+C.fundBronze||0):0;
 function levelFor(done,total){if(!total||!done)return 0;const x=done/total;return x>=1?3:x>=.7?2:x>=.4?1:0}
 const satSilver=()=>C.satBonusSilver==null?3:+C.satBonusSilver||0;
 // -1 = neutral day: nothing marked, or parents said it does not count
@@ -525,8 +535,9 @@ function summarize(k){
   const dp=dayPts(d);base.forEach(t=>{if(r.done[t.id])sum+=(dp[t.id]||0)});
   ex.forEach(t=>{exMax+=(+t.pts||0);if(r.done[t.id])exSum+=(+t.pts||0)});
   const jr=journalCount(r),bmax=+C.dailyMax||30,max=bmax+exMax+3,earned=Math.min(sum,bmax)+exSum+jr;
-  const ct=coreTasks(d),cd=ct.filter(t=>r.done[t.id]).length,level=levelFor(cd,ct.length),allDone=level===3,everything=ts.length>0&&ts.every(t=>r.done[t.id]);
-  ct.forEach(t=>{if(!r.done[t.id])missing.push(t.title)});
+  const L=dayLevelCalc(base,r),level=L.level,allDone=level===3,everything=ts.length>0&&ts.every(t=>r.done[t.id]);
+  const ct=L.hw.length?L.hw:base,cd=ct.filter(t=>r.done[t.id]).length;
+  ct.concat(base.filter(t=>!ct.includes(t))).forEach(t=>{if(!r.done[t.id])missing.push(t.title)});
   const doneT=ct.concat(ts.filter(t=>!ct.includes(t))).filter(t=>r.done[t.id]).map(t=>t.title);
   let sat=0,sun=0;
   if(dow===6)sat=satWindowCount(d).min;
@@ -534,7 +545,7 @@ function summarize(k){
   // all points of the day together are worth bmax minutes
   const mins=max?Math.round(earned*bmax/max):0;
   const screen=mins+sat+sun;
-  return{k,ts,sum,earned,max,allDone,everything,level,coreDone:cd,coreTotal:ct.length,missing,doneT,sat,sun,screen,jr,mins,bmax};
+  return{k,ts,sum,earned,max,allDone,everything,level,coreDone:cd,coreTotal:ct.length,missing,doneT,sat,sun,screen,jr,mins,bmax,lv:L};
 }
 function stamp(k){
   const r=rec(k,true),s=summarize(k);
@@ -644,8 +655,8 @@ function bagGroups(d){
 function curPart(){const h=new Date().getHours();return h<12?0:h<17?1:2}
 function nextTask(ts,r,dow){
   const undone=ts.filter(t=>!r.done[t.id]);if(!undone.length)return null;
-  const cp=curPart(),core=t=>Array.isArray(t.core)&&t.core.includes(dow);
-  return undone.find(t=>core(t)&&partIdx(partOf(t,dow))<=cp)||undone.find(t=>partIdx(partOf(t,dow))>=cp)||undone[0];
+  const cp=curPart();
+  return (cp>=1&&undone.find(isCore))||undone.find(t=>partIdx(partOf(t,dow))>=cp)||undone[0];
 }
 function sub(t,r,d){
   const dow=d.getDay();
@@ -669,9 +680,12 @@ function trainingText(d){
 
 /* ---------- render: child ---------- */
 function levelText(s){
-  if(s.level===3)return s.everything?'Padaryta absoliučiai viskas! 🏆':'Auksinė diena! 🏆';
-  const need=(s.level===0?Math.ceil(.4*s.coreTotal):s.level===1?Math.ceil(.7*s.coreTotal):s.coreTotal)-s.coreDone;
-  return 'Iki '+MED[s.level+1]+' liko '+need+' '+plural(need,'svarbiausia užduotis','svarbiausios užduotys','svarbiausių užduočių');
+  const L=s.lv,inFund=s.k>=(C.medalFundFrom||'9999')&&fundMedalCt(s.level)?' · +'+(fundMedalCt(s.level)>=100?eur(fundMedalCt(s.level)):fundMedalCt(s.level)+' ct')+' į Tėčio fondą':'';
+  if(s.level===3)return (s.everything?'Padaryta absoliučiai viskas! 🏆':'Auksinė diena! 🏆')+inFund;
+  const w=n=>n+' '+plural(n,'darbas','darbai','darbų');
+  if(L.hw.length&&s.level===0)return 'Iki 🥉 liko namų darbai: '+L.hwLeft+' '+plural(L.hwLeft,'užduotis','užduotys','užduočių');
+  const goal=L.hw.length?(s.level===1?Math.ceil(.7*L.on):L.on):(s.level===0?Math.ceil(.5*L.on):s.level===1?Math.ceil(.7*L.on):L.on);
+  return 'Iki '+MED[s.level+1]+' liko '+w(Math.max(1,goal-L.od))+inFund;
 }
 function boardHTML(s,showSegs){
   const segs=s.ts.map(t=>'<span class="seg'+(rec(s.k).done[t.id]?' on':'')+'" style="flex-grow:'+(P(t,fromKey(s.k))||1)+'"></span>').join('');
@@ -727,11 +741,11 @@ function renderChild(){
     const done=!!r.done[t.id];const sb=sub(t,r,d);
     return '<button class="task'+(done?' done':'')+(nt&&nt.id===t.id?' next':'')+'" data-act="task" data-id="'+t.id+'"><span class="ic">'+esc(t.icon)+'</span><span class="t">'+esc(t.title)+(sb?'<small>'+esc(sb)+'</small>':'')+'</span><span class="pts">+'+P(t)+'</span><span class="ck">✓</span></button>';
   };
-  const coreL=s.ts.filter(t=>isCore(t,d));
-  if(coreL.length)h+='<section class="part"><h2>⭐ Svarbiausios <span>'+coreL.filter(t=>r.done[t.id]).length+'/'+coreL.length+'</span></h2>'+coreL.map(row).join('')+'</section>';
+  const coreL=s.ts.filter(t=>isCore(t));
+  if(coreL.length)h+='<section class="part"><h2>⭐ Svarbiausi: namų darbai <span>'+coreL.filter(t=>r.done[t.id]).length+'/'+coreL.length+'</span></h2>'+coreL.map(row).join('')+'</section>';
   PARTS.forEach(p=>{
     const items=s.ts.filter(t=>partOf(t,dow)===p.id&&!coreL.includes(t));if(!items.length)return;
-    h+='<section class="part"><h2>'+p.label+' <span>'+items.filter(t=>r.done[t.id]).length+'/'+items.length+(coreL.length?' · papildomi taškai':'')+'</span></h2>'+items.map(row).join('')+'</section>';
+    h+='<section class="part"><h2>'+p.label+' <span>'+items.filter(t=>r.done[t.id]).length+'/'+items.length+(coreL.length?' · pasirinktinai':'')+'</span></h2>'+items.map(row).join('')+'</section>';
   });
   h+=mySectionsHTML(r);
   h+=timetableHTML(d);
@@ -777,7 +791,7 @@ function fundState(){
   return{deps,inv:net,val,gain:val-net,inn,out,day:val*g,year:Math.floor(val*(1+fundRate()/100))};
 }
 const fdate=x=>new Date(x.at).getFullYear()===new Date().getFullYear()?fmtShort(new Date(x.at)):keyOf(new Date(x.at));
-function fundLabel(x){return x.kt?'🏀 iš '+x.kt+' KT':x.amt>0?(x.src==='extra'?'🎁 tėvų įnašas':'iš santaupų'):(x.dst==='cash'?'💵 išmokėta':'↩︎ į santaupas')}
+function fundLabel(x){return x.medal?MED[x.medal]+' diena '+(x.day?fmtShort(fromKey(String(x.day))):''):x.kt?'🏀 iš '+x.kt+' KT':x.amt>0?(x.src==='extra'?'🎁 tėvų įnašas':'iš santaupų'):(x.dst==='cash'?'💵 išmokėta':'↩︎ į santaupas')}
 function fundHTML(child){
   const f=fundState();
   let h='<div class="fund"><span class="ml">Iš viso fonde</span><span class="mv">'+eur2(f.val)+'</span>'+
@@ -788,8 +802,8 @@ function fundHTML(child){
     '<div class="fops"><button class="small-btn" data-act="fund-op" data-op="in-save">➕ Įdėti iš santaupų</button><button class="small-btn" data-act="fund-op" data-op="in-extra">🎁 Įdėti nuo tėvų</button>'+
     '<button class="ghost" data-act="fund-op" data-op="out-save">➖ Išimti į santaupas</button><button class="ghost" data-act="fund-op" data-op="out-cash">💵 Išimti grynais</button></div>'+
     '<p class="no" id="fund-err" role="alert" hidden></p>';
-  if(f.deps.length)h+='<ul class="mlist">'+f.deps.slice().reverse().slice(0,12).map(x=>'<li><span>'+fdate(x)+' · '+fundLabel(x)+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'−')+eur2(Math.abs(x.amt))+'</b>'+
-    (x.kt?'':'<button class="del" data-act="inv-del" data-id="'+x.id+'" aria-label="Ištrinti įrašą" style="border:0;background:transparent;color:var(--ink-soft);font-size:18px;min-width:32px">×</button>')+'</li>').join('')+'</ul>';
+  if(f.deps.length)h+='<ul class="mlist">'+f.deps.slice().reverse().slice(0,12).map(x=>'<li><span>'+(x.medal?'':fdate(x)+' · ')+fundLabel(x)+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'−')+eur2(Math.abs(x.amt))+'</b>'+
+    (x.kt||x.medal?'':'<button class="del" data-act="inv-del" data-id="'+x.id+'" aria-label="Ištrinti įrašą" style="border:0;background:transparent;color:var(--ink-soft);font-size:18px;min-width:32px">×</button>')+'</li>').join('')+'</ul>';
   return h+'</div>';
 }
 const balance=()=>moneyItems().reduce((s,x)=>s+(+x.amt||0),0);
@@ -1300,7 +1314,7 @@ function parentToday(d,k){
   h+=weekHTML(d);
   h+='<div class="panel"><h3>'+esc(name())+': '+(pOff===0?'šiandien':fmtShort(d))+'</h3>';
   h+='<p>Taškai '+s.earned+'/'+s.max+(s.jr?' (iš jų '+s.jr+' už sėkmių žurnalą)':'')+' = '+s.mins+' min'+(s.sat?' · savaitės premija +'+s.sat:'')+(s.sun?' · ND premija +'+s.sun:'')+'. Ekrano laikas: <b>'+s.screen+' min</b>.</p>';
-  h+='<p>Svarbiausios: <b>'+s.coreDone+'/'+s.coreTotal+'</b>'+(s.level?' · '+MED[s.level]+' '+LVL[s.level]:'')+(r.skip?' · diena neskaičiuojama':'')+'</p>';
+  h+='<p>'+(s.lv.hw.length?'Namų darbai':'Atlikta darbų')+': <b>'+s.coreDone+'/'+s.coreTotal+'</b>'+(s.level?' · '+MED[s.level]+' '+LVL[s.level]:'')+(r.skip?' · diena neskaičiuojama':'')+'</p>';
   if(pOff)h+='<p class="note">Galite pažymėti už vaiką tai, ko jis negalėjo suvesti pats.</p>';
   h+=s.ts.map(t=>{const dn=r.done[t.id];return '<div class="ptask"><span style="font-size:22px">'+esc(t.icon)+'</span><span class="t">'+(isCore(t,d)?'⭐ ':'')+esc(t.title)+'<small>+'+P(t,d)+(dn&&!pOff?' · atlikta '+new Date(dn).toLocaleTimeString('lt-LT',{hour:'2-digit',minute:'2-digit'}):'')+'</small></span><button class="toggle'+(dn?' on':'')+'" data-act="p-toggle" data-id="'+t.id+'">'+(dn?'Atlikta ✓':'Neatlikta')+'</button>'+(t.extra&&!pOff?'<button class="del" data-act="x-del" data-id="'+t.id+'" aria-label="Ištrinti užduotį" style="border:0;background:transparent;font-size:20px;color:var(--ink-soft);width:32px;height:36px">×</button>':'')+'</div>'}).join('');
   h+='<button class="ghost" data-act="p-skip" style="min-height:48px">'+(r.skip?'Vėl skaičiuoti šią dieną':'Neskaičiuoti šios dienos (nebuvo prieigos)')+'</button>';
@@ -1359,8 +1373,11 @@ function parentSettings(){
     fld('Šeštadienio premija už 🥈 dieną, min','satBonusSilver',q.satBonusSilver==null?3:q.satBonusSilver,'number')+
     fld('Sekmadienį už kiekvieną ND, min','sunHwBonus',q.sunHwBonus,'number')+
     fld('Tėčio fondo palūkanos per metus, %','fundRate',q.fundRate==null?20:q.fundRate,'number')+
+    fld('Į fondą už 🥇 dieną, ct','fundGold',q.fundGold==null?100:q.fundGold,'number')+
+    fld('Į fondą už 🥈 dieną, ct','fundSilver',q.fundSilver==null?15:q.fundSilver,'number')+
+    fld('Į fondą už 🥉 dieną, ct','fundBronze',q.fundBronze==null?3:q.fundBronze,'number')+
     fld('Taisyklės galioja nuo','startDate',q.startDate,'date')+
-  '</div><p class="note">Baudų nėra. Dienos lygis priklauso nuo svarbiausių užduočių: 🥉 nuo 40 %, 🥈 nuo 70 %, 🥇 visos. Iš penkių tai 2, 4 ir 5. Diena, kai nieko nepažymėta, neskaičiuojama.</p></div>';
+    '</div><p class="note">Baudų nėra. Medaliai: Sk–Kt 🥉 – atlikti namų darbai, 🥈 – dar bent 70 % kitų darbų, 🥇 – visi darbai. Pn ir Št 🥉 – pusė darbų, 🥈 – 70 %, 🥇 – visi. Už medalį pinigai į Tėčio fondą pervedami po vidurnakčio. Diena, kai nieko nepažymėta, neskaičiuojama.</p></div>';
   {const b=Object.assign({},BB_DEF,q.bb||{});
   h+='<div class="panel"><h3>🏀 Krepšinio taškai (KT)</h3><div class="grid2">'+[['first','Už pirmas varžybas'],['record','Už asmeninį rekordą'],['badge','Už naują ženkliuką'],['effort','Už pastangas (virš vidurkio)'],['star','Už „Kylanti žvaigždė“'],['rate','Kiek KT = 1 €'],['min','Mažiausiai KT keitimui']]
     .map(([k,l])=>'<label class="f">'+l+'<input type="number" min="0" id="bb-'+k+'" data-bb="'+k+'" value="'+esc(b[k])+'"></label>').join('')+'</div><p class="note">KT kaupiami atskirai nuo dienos užduočių ir ekrano laiko. Vaikas gali prašyti juos iškeisti į pinigus, jūs patvirtinate skirtuke 🏀.</p></div>'}
@@ -1372,8 +1389,7 @@ function parentSettings(){
     '<label class="f">Ką dėti į kuprinę kiekvienai pamokai<textarea id="les-items" data-li="1" rows="9">'+esc(lessonItemsText(q))+'</textarea></label>'+
     '<p class="note">Viena pamoka eilutėje: „Pamoka: daiktas, daiktas“. Pavadinimas turi sutapti su tvarkaraščiu. Jei po dvitaškio tuščia, tai pamokai nieko nereikia.</p></div>';
   // tasks
-  const sums=coreSums(q);
-  h+='<div class="panel"><h3>Užduotys</h3><p class="note">Svarbiausių užduočių skaičius kiekvieną dieną (siūloma 5). Jos lemia dienos lygį, kitos duoda papildomų taškų. Dienos užduočių taškai visada perskaičiuojami iki '+q.dailyMax+'.</p><div class="sums">'+sums+'</div>';
+  h+='<div class="panel"><h3>Užduotys</h3><p class="note">Namų darbai (rūšys „ND tikrinimas“ ir „ND darymas“) yra svarbiausi, kiti darbai – pasirinktinai. Dienos užduočių taškai visada perskaičiuojami iki '+q.dailyMax+'.</p>';
   h+=q.tasks.map((t,i)=>'<div class="trow">'+
     '<div class="tline"><input type="text" class="ico" id="ti-'+i+'-icon" data-ti="'+i+'" data-f="icon" value="'+esc(t.icon)+'" aria-label="Ženkliukas" maxlength="4"><input type="text" id="ti-'+i+'-title" data-ti="'+i+'" data-f="title" value="'+esc(t.title)+'" aria-label="Pavadinimas"></div>'+
     '<div class="tgrid"><label class="f">Taškai<input type="number" id="ti-'+i+'-pts" data-ti="'+i+'" data-f="pts" value="'+esc(t.pts)+'" min="0" max="30"></label>'+
@@ -1381,7 +1397,6 @@ function parentSettings(){
     '<label class="f">Dienos dalis<select id="ti-'+i+'-part" data-ti="'+i+'" data-f="part">'+PARTS.map(p=>'<option value="'+p.id+'"'+(t.part===p.id?' selected':'')+'>'+p.label+'</option>').join('')+'</select></label>'+
     '<label class="f">Rūšis<select id="ti-'+i+'-type" data-ti="'+i+'" data-f="type">'+Object.entries(TYPES).map(([v,l])=>'<option value="'+v+'"'+(t.type===v?' selected':'')+'>'+l+'</option>').join('')+'</select></label></div>'+
     (t.type==='train'?'<p class="note">Rodoma vakare prieš treniruotės dieną.</p>':'<div class="days">'+WEEK_ORDER.map(dw=>'<button class="'+((t.days||[]).includes(dw)?'on':'')+'" data-act="tday" data-i="'+i+'" data-d="'+dw+'">'+DAY_SHORT[dw]+'</button>').join('')+'</div>')+
-    '<div class="corerow"><span>⭐ Svarbiausia</span><div class="days">'+WEEK_ORDER.map(dw=>'<button class="'+((t.core||[]).includes(dw)?'on':'')+'" data-act="tcore" data-i="'+i+'" data-d="'+dw+'"'+(t.type!=='train'&&!(t.days||[]).includes(dw)?' disabled':'')+'>'+DAY_SHORT[dw]+'</button>').join('')+'</div></div>'+
     '<div><button class="danger" data-act="tdel" data-i="'+i+'">Ištrinti užduotį</button></div></div>').join('');
   h+='<button class="ghost" data-act="tadd">+ Nauja užduotis</button></div>';
   h+='<div class="panel"><h3>Nuorodos</h3><p>Vaiko telefonui (atidarykite jo iPhone Safari ir pridėkite prie pagrindinio ekrano):</p>'+
@@ -1431,6 +1446,7 @@ async function saveConfig(){
   if(q.satBonusSilver==null)q.satBonusSilver=3;
   if(q.bb){Object.keys(q.bb).forEach(k=>q.bb[k]=Math.max(0,parseInt(q.bb[k],10)||0));if(!q.bb.rate)q.bb.rate=10}
   if(q.fundRate==null)q.fundRate=20;
+  [['fundGold',100],['fundSilver',15],['fundBronze',3]].forEach(([f,v])=>{q[f]=q[f]==null||q[f]===''?v:Math.max(0,parseInt(q[f],10)||0)});
   ['dailyMax','satBonusPerDay','satBonusSilver','sunHwBonus','fundRate'].forEach(f=>q[f]=Math.max(0,parseInt(q[f],10)||0));
   q.tasks.forEach(t=>{t.pts=Math.max(0,parseInt(t.pts,10)||0);t.timer=Math.max(0,parseInt(t.timer,10)||0)});
   try{await rpc('tl_save_config',{p_key:KEY,p_config:q});C=JSON.parse(JSON.stringify(q));dirty=false;draft=null;cacheSave();toast('Nustatymai išsaugoti');renderParent()}
