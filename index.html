@@ -182,6 +182,7 @@ h1,h2,h3{font-family:var(--f-display);font-weight:800;line-height:1.1;margin:0;t
 .panel .fund{box-shadow:none;padding:0}
 .fstats{display:flex;gap:16px;flex-wrap:wrap;font-weight:700;font-size:15px;color:var(--ink-soft)}.fstats b{color:var(--ink)}.fstats b.ok{color:var(--good)}
 .fund .mlist li{align-items:center}
+.fops{display:grid;grid-template-columns:1fr 1fr;gap:8px}.fops button{min-height:52px;font-size:14px;padding:6px 8px}
 .ktbtns{display:flex;flex-direction:column;gap:6px;flex:none}.ktbtns .small-btn{min-height:42px}
 .dreams{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .dream{overflow:hidden;display:flex;flex-direction:column;gap:6px;text-align:left;border:0;background:var(--surface);color:inherit;border-radius:var(--r);box-shadow:var(--shadow);padding:12px;min-height:128px;min-width:0;font:inherit}
@@ -762,24 +763,33 @@ const eur=c=>(c<0?'−':'')+(Math.abs(c)/100).toLocaleString('lt-LT',{minimumFra
 function parseMoney(t){t=String(t||'').replace(/[\s€]/g,'').replace(',','.');if(!/^\d{1,6}(\.\d{1,2})?$/.test(t))return null;return Math.round(parseFloat(t)*100)}
 const newId=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6).replace(/[^a-z0-9]/g,'');
 const itemsOf=kind=>Object.keys(I).filter(id=>I[id].kind===kind).map(id=>Object.assign({id},I[id].data)).sort((a,b)=>a.at-b.at);
-const moneyItems=()=>itemsOf('money').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest!=='fund').map(x=>({id:x.id,amt:x.cents,note:'🏀 Krepšinio premija ('+x.kt+' KT)',at:x.at}))).concat(itemsOf('inv').map(x=>({id:x.id,amt:-x.amt,note:'📈 Į Tėčio fondą',at:x.at}))).sort((a,b)=>a.at-b.at);
+const moneyItems=()=>itemsOf('money').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest!=='fund').map(x=>({id:x.id,amt:x.cents,note:'🏀 Krepšinio premija ('+x.kt+' KT)',at:x.at}))).concat(itemsOf('inv').filter(x=>x.amt>0?x.src!=='extra':x.dst!=='cash').map(x=>({id:x.id,amt:-x.amt,note:x.amt>0?'📈 Į Tėčio fondą':'📈 Iš Tėčio fondo',at:x.at}))).sort((a,b)=>a.at-b.at);
 /* Tėčio fondas: money grows by the yearly rate, worked out for each whole day since the deposit */
 const fundRate=()=>C.fundRate==null?20:Math.max(0,+C.fundRate||0);
 const eur2=c=>(c<0?'−':'')+(Math.abs(c)/100).toLocaleString('lt-LT',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
 function depValue(x,k){const days=Math.max(0,daysBetween(keyOf(new Date(x.at)),k||keyOf(today())));return x.amt*Math.pow(1+fundRate()/100,days/365)}
 function fundState(){
-  const deps=itemsOf('inv').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest==='fund').map(x=>({id:x.id,amt:x.cents,at:x.at,kt:x.kt}))).sort((a,b)=>a.at-b.at),inv=deps.reduce((a,x)=>a+x.amt,0),val=deps.reduce((a,x)=>a+depValue(x),0);
+  // deposits (amt > 0) and withdrawals (amt < 0); a withdrawal stops that money growing from its day on
+  const deps=itemsOf('inv').concat(itemsOf('bbx').filter(x=>x.status==='ok'&&x.dest==='fund').map(x=>({id:x.id,amt:x.cents,at:x.at,kt:x.kt}))).sort((a,b)=>a.at-b.at);
+  const inn=deps.filter(x=>x.amt>0).reduce((a,x)=>a+x.amt,0),out=deps.filter(x=>x.amt<0).reduce((a,x)=>a-x.amt,0);
+  const val=Math.max(0,Math.floor(deps.reduce((a,x)=>a+depValue(x),0))),net=Math.max(0,inn-out);
   const g=Math.pow(1+fundRate()/100,1/365)-1;
-  return{deps,inv,val:Math.floor(val),gain:Math.floor(val)-inv,day:val*g,year:Math.floor(val*(1+fundRate()/100))};
+  return{deps,inv:net,val,gain:val-net,inn,out,day:val*g,year:Math.floor(val*(1+fundRate()/100))};
 }
+const fdate=x=>new Date(x.at).getFullYear()===new Date().getFullYear()?fmtShort(new Date(x.at)):keyOf(new Date(x.at));
+function fundLabel(x){return x.kt?'🏀 iš '+x.kt+' KT':x.amt>0?(x.src==='extra'?'🎁 tėvų įnašas':'iš santaupų'):(x.dst==='cash'?'💵 išmokėta':'↩︎ į santaupas')}
 function fundHTML(child){
   const f=fundState();
-  let h='<div class="fund"><span class="ml">Fonde dabar</span><span class="mv">'+eur2(f.val)+'</span>'+
-    '<div class="fstats"><span>Įdėta <b>'+eur2(f.inv)+'</b></span><span>Užaugo <b class="ok">+'+eur2(f.gain)+'</b></span></div>'+
-    (f.inv?'<p class="note">Kasdien prisideda '+(f.day>=1?'apie '+eur2(Math.round(f.day)):'mažiau nei 1 ct')+'. Po metų būtų apie '+eur2(f.year)+'.</p>':'<p class="note">Pinigai fonde auga '+fundRate()+' % per metus, kasdien po truputį. Įdėk dalį santaupų ir žiūrėk, kaip jos didėja.</p>');
-  if(child)h+='<div class="add"><input type="text" inputmode="decimal" id="inv-amt" placeholder="Kiek investuoti, €" maxlength="10" autocomplete="off"><button class="small-btn" data-act="inv-go">Investuoti</button></div><p class="no" id="inv-err" role="alert" hidden></p>';
-  if(f.deps.length)h+='<ul class="mlist">'+f.deps.slice().reverse().slice(0,child?5:10).map(x=>'<li><span>'+(new Date(x.at).getFullYear()===new Date().getFullYear()?fmtShort(new Date(x.at)):keyOf(new Date(x.at)))+' · '+(x.kt?'🏀 iš '+x.kt+' KT ':'įdėta ')+eur2(x.amt)+'</span><b class="ok">'+eur2(Math.floor(depValue(x)))+'</b>'+
-    (child||x.kt?'':'<button class="del" data-act="inv-del" data-id="'+x.id+'" aria-label="Ištrinti įnašą" style="border:0;background:transparent;color:var(--ink-soft);font-size:18px;min-width:32px">×</button>')+'</li>').join('')+'</ul>';
+  let h='<div class="fund"><span class="ml">Iš viso fonde</span><span class="mv">'+eur2(f.val)+'</span>'+
+    '<div class="fstats"><span>Įdėta <b>'+eur2(f.inv)+'</b></span><span>Užaugo <b class="ok">+'+eur2(f.gain)+'</b></span></div>';
+  if(child)return h+'</div>'; // the child only sees these three numbers
+  h+=(f.val?'<p class="note">Kasdien prisideda '+(f.day>=1?'apie '+eur2(Math.round(f.day)):'mažiau nei 1 ct')+'. Po metų būtų apie '+eur2(f.year)+'.</p>':'')+
+    '<label class="f">Suma, €<input type="text" inputmode="decimal" id="fund-amt" placeholder="Pvz. 10" maxlength="10" autocomplete="off"></label>'+
+    '<div class="fops"><button class="small-btn" data-act="fund-op" data-op="in-save">➕ Įdėti iš santaupų</button><button class="small-btn" data-act="fund-op" data-op="in-extra">🎁 Įdėti nuo tėvų</button>'+
+    '<button class="ghost" data-act="fund-op" data-op="out-save">➖ Išimti į santaupas</button><button class="ghost" data-act="fund-op" data-op="out-cash">💵 Išimti grynais</button></div>'+
+    '<p class="no" id="fund-err" role="alert" hidden></p>';
+  if(f.deps.length)h+='<ul class="mlist">'+f.deps.slice().reverse().slice(0,12).map(x=>'<li><span>'+fdate(x)+' · '+fundLabel(x)+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'−')+eur2(Math.abs(x.amt))+'</b>'+
+    (x.kt?'':'<button class="del" data-act="inv-del" data-id="'+x.id+'" aria-label="Ištrinti įrašą" style="border:0;background:transparent;color:var(--ink-soft);font-size:18px;min-width:32px">×</button>')+'</li>').join('')+'</ul>';
   return h+'</div>';
 }
 const balance=()=>moneyItems().reduce((s,x)=>s+(+x.amt||0),0);
@@ -1322,7 +1332,7 @@ function parentToday(d,k){
     (ds.length?'<div class="dreams">'+ds.map(x=>dreamCardHTML(x,bal,false)).join('')+'</div>':'<p class="note">Svajonių dar neįrašyta.</p>')+
     (ms.length?'<ul class="mlist">'+ms.slice(-8).reverse().map(x=>'<li><span>'+fmtShort(new Date(x.at))+' · '+esc(x.note||(x.amt>0?'Gavo':'Išleido'))+'</span><b class="'+(x.amt>0?'ok':'no')+'">'+(x.amt>0?'+':'')+eur(x.amt)+'</b></li>').join('')+'</ul>':'')+
     '<p class="note">Svajones ir pinigus pildo vaikas savo programėlėje.</p></div>';
-  h+='<div class="panel"><h3>📈 Tėčio fondas · '+fundRate()+' % per metus</h3>'+fundHTML(false)+'<p class="note">Įnašus daro vaikas. Klaidingą įnašą galite ištrinti (×) – suma grįš į jo santaupas. Palūkanas keisite skiltyje „Nustatymai“.</p></div>';
+  h+='<div class="panel"><h3>📈 Tėčio fondas · '+fundRate()+' % per metus</h3>'+fundHTML(false)+'<p class="note">Timas mato tik, kiek įdėta, kiek užaugo ir kiek iš viso. „Iš santaupų“ ir „į santaupas“ keičia jo „Mano pinigai“, o „nuo tėvų“ ir „grynais“ – ne. Klaidingą įrašą ištrinsite (×). Palūkanas keisite skiltyje „Nustatymai“.</p></div>';
   return h;
 }
 function parentHist(d){
@@ -1458,16 +1468,19 @@ document.addEventListener('click',e=>{
   if(a==='bb-undo'){const gid=view&&view.slice(5),last=gid&&undoEv(gid);renderLive();if(last)toast('Atšaukta: '+BBL[last.t]);return}
   if(a==='bb-res'){const h=document.getElementById('gm-res'),on=h.value===el.dataset.r;h.value=on?'':el.dataset.r;el.parentNode.querySelectorAll('button').forEach(x=>x.classList.toggle('on',!on&&x===el));return}
   if(a==='g-save'||a==='g-del'){if(!bbRO())bbSave(a,el);return}
-  if(a==='inv-go'){
-    const inp=document.getElementById('inv-amt'),er=document.getElementById('inv-err'),amt=parseMoney(inp.value),bal=balance();
-    const fail=t=>{er.textContent=t;er.hidden=false;delete el.dataset.armed;el.textContent='Investuoti'};
-    if(!amt)return fail('Įrašyk sumą skaičiais, pvz. 5 arba 2,50.');
-    if(amt>bal)return fail('Tiek santaupų neturi. Dabar turi '+eur(bal)+'.');
-    if(!el.dataset.armed){el.dataset.armed='1';el.textContent='Tikrai '+eur(amt)+'?';er.hidden=true;return}
-    const f=fundState();
-    saveItem(newId('i'),'inv',{amt,at:Date.now()},'📈 '+name()+' investavo '+eur(amt)+' į Tėčio fondą. Fonde dabar: '+eur2(f.val+amt)+', santaupose liko '+eur(bal-amt)+'.');
-    inp.value='';render();ding(true);toast('Investuota '+eur(amt)+' 📈');return}
-  if(a==='inv-del'){if(!el.dataset.armed){el.dataset.armed='1';el.textContent='Trinti?';el.style.color='var(--bad)';el.style.fontSize='13px';return}saveItem(el.dataset.id,'inv',null);render();toast('Įnašas ištrintas, suma grįžo į santaupas');return}
+  if(a==='fund-op'){
+    if(ROLE!=='parent')return;
+    const op=el.dataset.op,inp=document.getElementById('fund-amt'),er=document.getElementById('fund-err'),amt=parseMoney(inp.value),f=fundState(),bal=balance();
+    const lbl={'in-save':'➕ Įdėti iš santaupų','in-extra':'🎁 Įdėti nuo tėvų','out-save':'➖ Išimti į santaupas','out-cash':'💵 Išimti grynais'}[op];
+    const fail=t=>{er.textContent=t;er.hidden=false;document.querySelectorAll('[data-act=fund-op]').forEach(b=>{delete b.dataset.armed;b.textContent={'in-save':'➕ Įdėti iš santaupų','in-extra':'🎁 Įdėti nuo tėvų','out-save':'➖ Išimti į santaupas','out-cash':'💵 Išimti grynais'}[b.dataset.op]})};
+    if(!amt)return fail('Įrašykite sumą skaičiais, pvz. 10 arba 2,50.');
+    if(op==='in-save'&&amt>bal)return fail('Timo santaupose tiek nėra: '+eur(bal)+'.');
+    if(op.startsWith('out')&&amt>f.val)return fail('Fonde tiek nėra: '+eur2(f.val)+'.');
+    if(!el.dataset.armed){fail('');er.hidden=true;el.dataset.armed='1';el.textContent='Tikrai '+eur(amt)+'?';return}
+    const d=op==='in-save'?{amt,src:'save'}:op==='in-extra'?{amt,src:'extra'}:op==='out-save'?{amt:-amt,dst:'save'}:{amt:-amt,dst:'cash'};
+    saveItem(newId('i'),'inv',Object.assign(d,{at:Date.now()}));
+    inp.value='';render();toast(lbl.replace(/^\S+ /,'')+': '+eur(amt));return}
+  if(a==='inv-del'){if(!el.dataset.armed){el.dataset.armed='1';el.textContent='Trinti?';el.style.color='var(--bad)';el.style.fontSize='13px';return}saveItem(el.dataset.id,'inv',null);render();toast('Įrašas ištrintas');return}
   if(a==='bbx-req'){const kt=ktState(),cfg=bbCfg(),e=Math.floor(kt.bal/(cfg.rate||10));if(e<1||kt.bal<cfg.min)return;
     const dest=el.dataset.dest==='fund'?'fund':'cash';
     saveItem(newId('x'),'bbx',{kt:e*cfg.rate,cents:e*100,status:'req',dest,at:Date.now()},(dest==='fund'?'📈 ':'💶 ')+name()+' nori pervesti '+e*cfg.rate+' krepšinio taškų ('+eur(e*100)+') '+(dest==='fund'?'į Tėčio fondą':'į pinigus')+'. Patvirtinkite tėvų skydelyje (skirtukas 🏀).');
@@ -1574,7 +1587,7 @@ function formBusy(){
   const a=document.activeElement;
   if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&a.closest('#app'))return true;
   const fv=document.getElementById('x-forever');if(fv&&fv.checked)return true;
-  return ['x-title','tg-token','inv-amt'].some(id=>{const el=document.getElementById(id);return el&&el.value.trim()});
+  return ['x-title','tg-token','fund-amt'].some(id=>{const el=document.getElementById(id);return el&&el.value.trim()});
 }
 async function refresh(){
   const ok=await loadServer();if(!ok)return;
